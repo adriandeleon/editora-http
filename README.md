@@ -1,0 +1,38 @@
+# editora-http
+
+The `.http` file engine shared by [Editora](https://editora-project.dev) and Arana. It was extracted
+from Editora's `com.editora.http` package at Editora commit `f82724a66`.
+
+- **Parsing** (`HttpFile`) and line-level layout for tools that rewrite requests (`HttpLayout`)
+- **Variables:** environments (`http-client.env.json`, `http-client.private.env.json`, `$shared`),
+  file `@vars`, dynamic variables, `$env`/`$dotenv` secrets and response references
+- **Running** (`HttpClientService`): redirects, cookies, digest auth, multipart, body files,
+  `>>`/`>>!` response files
+- **Checks and scripts:** `@assert`/`@capture`, plus JavaScript handlers and pre-request scripts
+  through Node.js (`NodeResponseScripts`)
+- **cURL** import and export, and the **command-line runner** (`HttpCli`)
+- **Response history** (`com.editora.http.history`): Editora's `http-history/*.json` format (schema 5) with
+  its masking and merge rules. Saves take a file lock and re-read the file, so two apps can share one
+  history.
+
+Package and module are still `com.editora.http`, so Editora can switch to this artifact by deleting
+its copy. The few Editora helpers the engine used are in `com.editora.http.support`. They keep the
+same class names; `ProcessRunner`, `AtomicFileWrite`, `Vfs` and `ConfigManager` are cut down to what
+the engine calls (`AtomicFileWrite` is local-only here; Editora's version also handles SFTP).
+
+Changes from Editora's copy:
+- `HttpLayout` is new (public).
+- `com.editora.http.history` is new. It copies `config.HttpResponseHistory` (records, merge, keys, masking)
+  and the conversion half of `ui.HttpHistoryEntry`. Saving is cross-process: a file lock, then a re-read and
+  merge. Files from a newer schema, or that cannot be read, are never overwritten.
+- `HttpCli.main(String programName, List<String> args)` is new, so an embedding app (`arana http`)
+  can use its own name.
+- `Messages` defaults to English when nobody calls `init` (the engine used outside Editora).
+- Four `HttpFile` line classifiers are package-private instead of private (for `HttpLayout`).
+- Messages are the 162 engine keys from Editora's bundles, in all six languages.
+- `DebugScriptsIntegrationTest` and one `LaunchConfig` assertion stay in Editora (they test its
+  debugger).
+
+```bash
+mvn install     # 536 tests; installs io.github.adriandeleon:editora-http:0.1.0-SNAPSHOT to ~/.m2
+```
