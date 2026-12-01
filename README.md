@@ -34,5 +34,5 @@ Changes from Editora's copy:
   debugger).
 
 ```bash
-mvn install     # 543 tests; installs io.github.adriandeleon:editora-http (the pom's version) to ~/.m2
+mvn install     # 544 tests; installs io.github.adriandeleon:editora-http (the pom's version) to ~/.m2
 ```
