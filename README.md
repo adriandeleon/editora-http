@@ -29,7 +29,7 @@ Changes from Editora's copy:
   can use its own name.
 - `Messages` defaults to English when nobody calls `init` (the engine used outside Editora).
 - Four `HttpFile` line classifiers are package-private instead of private (for `HttpLayout`).
-- Messages are the 162 engine keys from Editora's bundles, in all six languages.
+- Messages are the 162 engine keys from Editora's bundles, in all eight languages (en, it, es, fr, pt, de, nl, pl).
 - `DebugScriptsIntegrationTest` and one `LaunchConfig` assertion stay in Editora (they test its
   debugger).
 

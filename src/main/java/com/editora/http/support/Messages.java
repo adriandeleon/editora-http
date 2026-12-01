@@ -38,6 +38,8 @@ public final class Messages {
         LANGUAGES.put("fr", "Français");
         LANGUAGES.put("pt", "Português");
         LANGUAGES.put("de", "Deutsch");
+        LANGUAGES.put("nl", "Nederlands");
+        LANGUAGES.put("pl", "Polski");
     }
 
     private static Map<String, String> base = Map.of();
