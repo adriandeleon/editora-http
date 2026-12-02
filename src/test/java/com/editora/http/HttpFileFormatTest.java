@@ -117,8 +117,12 @@ class HttpFileFormatTest {
     }
 
     @Test
-    void graphqlWebsocketAndGrpcAreRecognizedAndNotSendable() {
-        for (String kind : List.of("GRAPHQL", "WEBSOCKET", "GRPC")) {
+    void websocketAndGrpcAreRecognizedAndNotSendable() {
+        Parsed graphql = only("GRAPHQL http://h/graphql\n\nquery { a }\n");
+        assertEquals("GRAPHQL", graphql.method());
+        assertEquals("query { a }", graphql.body());
+        assertNull(graphql.error(), "GraphQL is sent");
+        for (String kind : List.of("WEBSOCKET", "GRPC")) {
             Parsed p = only(kind + " http://h/x\n");
             assertEquals(kind, p.method());
             assertEquals("http://h/x", p.url());
