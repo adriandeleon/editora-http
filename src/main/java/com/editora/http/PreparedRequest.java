@@ -85,6 +85,10 @@ record PreparedRequest(
         if (version.warning() != null) {
             warnings.add(version.warning());
         }
+        boolean graphQl = GraphQl.is(method);
+        if (graphQl && headerValue(headers, "Content-Type").isEmpty()) {
+            headers.add(new String[] {"Content-Type", "application/json"});
+        }
         String contentType = headerValue(headers, "Content-Type");
 
         RequestBodies.Content bc = RequestBodies.resolve(request, baseDir, sub, contentType, headers, warnings);
@@ -94,6 +98,7 @@ record PreparedRequest(
             headers.removeIf(h -> h[0].equalsIgnoreCase("Authorization"));
         }
         boolean noLog = request.directives().noLog();
+        // The label keeps the kind as written (GRAPHQL …); the method is what goes over the wire (POST).
         String label = method + " " + (noLog ? withoutQueryValues(url) : url);
         HttpExchange.Details details = new HttpExchange.Details(
                 bc.file() == null ? null : bc.file().toAbsolutePath().toString(),
@@ -108,7 +113,7 @@ record PreparedRequest(
             var _ = sub.apply(r.path()); // resolved again when written; here so that what it reads is known up front
         }
         return new PreparedRequest(
-                method,
+                graphQl ? GraphQl.WIRE_METHOD : method,
                 url,
                 UrlEncoding.withScheme(target.url(), null),
                 headers,

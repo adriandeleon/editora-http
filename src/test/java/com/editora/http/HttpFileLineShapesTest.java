@@ -26,7 +26,9 @@ class HttpFileLineShapesTest {
         assertEquals("X-Y_Z|http://h|null", line("x-Y_z http://h"));
         assertEquals("GET|HTTP/1.1|null", line("HTTP/1.1"), "a version alone is the target");
         assertEquals("POST|http://h|HTTP/3", line("POST  http://h  HTTP/3"));
-        assertNotNull(HttpFile.requestLine("GRAPHQL http://h").error());
+        assertNotNull(HttpFile.requestLine("WEBSOCKET ws://h").error());
+        assertEquals("GRAPHQL|http://h|null", line("graphql http://h"), "a GraphQL request is sent");
+        assertNull(HttpFile.requestLine("GRAPHQL http://h").error());
         assertNull(HttpFile.requestLine("GET http://h").error());
     }
 

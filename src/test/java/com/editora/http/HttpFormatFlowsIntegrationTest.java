@@ -202,11 +202,39 @@ class HttpFormatFlowsIntegrationTest {
     }
 
     @Test
-    void graphqlIsNotSent() throws Exception {
-        HttpExchange ex =
-                run("GRAPHQL " + host() + "/graphql\n\nquery { a }\n", 0, Map.of(), null, new CapturedResponses());
+    void graphqlIsSentAsAJsonPost() throws Exception {
+        HttpExchange ex = run(
+                "GRAPHQL " + host() + "/graphql\nAuthorization: Bearer t\n\n"
+                        + "query User($id: ID!) {\n  # who\n  user(id: $id) { name }\n}\n\n"
+                        + "{\n  \"id\": \"{{id}}\"\n}\n",
+                0,
+                Map.of("id", "42"),
+                null,
+                new CapturedResponses());
+        assertFalse(ex.result().failed(), String.valueOf(ex.result().error()));
+        assertEquals(
+                List.of("POST /graphql auth=Bearer t body="
+                        + "{\"query\":\"query User($id: ID!) {\\n  user(id: $id) { name }\\n}\","
+                        + "\"variables\":{\"id\":\"42\"}}"),
+                seen);
+        assertEquals("POST", ex.method());
+        assertTrue(ex.label().startsWith("GRAPHQL "), ex.label());
+        assertTrue(
+                ex.headers().stream()
+                        .anyMatch(h -> h[0].equals("Content-Type") && h[1].equals("application/json")),
+                "JSON unless the request says otherwise");
+    }
+
+    @Test
+    void aGraphqlSubscriptionIsNotSent() throws Exception {
+        HttpExchange ex = run(
+                "GRAPHQL " + host() + "/graphql\n\nsubscription { ticks }\n",
+                0,
+                Map.of(),
+                null,
+                new CapturedResponses());
         assertTrue(ex.result().failed());
-        assertTrue(ex.result().error().contains("GRAPHQL"), ex.result().error());
+        assertTrue(ex.result().error().contains("WebSocket"), ex.result().error());
         assertTrue(seen.isEmpty());
     }
 

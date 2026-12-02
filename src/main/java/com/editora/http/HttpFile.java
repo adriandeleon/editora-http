@@ -37,8 +37,11 @@ public final class HttpFile {
     private static final Set<String> METHODS =
             Set.of("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "TRACE", "CONNECT");
 
-    /** JetBrains request kinds that are not plain HTTP and that this client cannot send. */
-    private static final Set<String> UNSUPPORTED_KINDS = Set.of("GRAPHQL", "WEBSOCKET", "GRPC");
+    /**
+     * JetBrains request kinds that are not plain HTTP and that this client cannot send. {@code GRAPHQL} is sent, as a
+     * JSON {@code POST} ({@link GraphQl}).
+     */
+    private static final Set<String> UNSUPPORTED_KINDS = Set.of("WEBSOCKET", "GRPC");
 
     /** A trailing {@code HTTP/1.1}, {@code HTTP/2}, {@code HTTP/2 (Prior Knowledge)} on the request target. */
     private static final Pattern VERSION = Pattern.compile(
@@ -139,7 +142,7 @@ public final class HttpFile {
      *
      * <p>{@code warnings} lists the parse problems, in order. {@code httpVersion} is the request line's version — {@code null}, {@code HTTP/1.1}, {@code HTTP/2} or
      * {@code HTTP/2 (Prior Knowledge)} (anything else is kept as written, e.g. {@code HTTP/1.0}); it is never
-     * part of {@code url}. A non-null {@code error} means the request cannot be sent at all (a GraphQL,
+     * part of {@code url}. A non-null {@code error} means the request cannot be sent at all (a
      * WebSocket or gRPC request).
      */
     public record Parsed(
@@ -873,8 +876,8 @@ public final class HttpFile {
     /**
      * Splits a request line into method, target and version. The method defaults to {@code GET}; a known
      * method is accepted in any case and upper-cased, and any other letters-only first word followed by a
-     * target is a custom method ({@code PROPFIND}, {@code QUERY}). {@code GRAPHQL}, {@code WEBSOCKET} and
-     * {@code GRPC} are recognized and reported as unsupported. Words are split on any whitespace.
+     * target is a custom method ({@code PROPFIND}, {@code QUERY}). {@code GRAPHQL} is a GraphQL request;
+     * {@code WEBSOCKET} and {@code GRPC} are recognized and reported as unsupported. Words are split on any whitespace.
      */
     static RequestLine requestLine(String line) {
         String s = line.strip();
@@ -889,7 +892,10 @@ public final class HttpFile {
             String word = s.substring(0, sp);
             String upper = word.toUpperCase(Locale.ROOT);
             String rest = s.substring(sp).strip();
-            if (METHODS.contains(upper) || UNSUPPORTED_KINDS.contains(upper) || isMethodToken(word)) {
+            if (METHODS.contains(upper)
+                    || GraphQl.is(upper)
+                    || UNSUPPORTED_KINDS.contains(upper)
+                    || isMethodToken(word)) {
                 String error = UNSUPPORTED_KINDS.contains(upper) ? tr("http.error.unsupportedKind", upper) : null;
                 return new RequestLine(upper, rest, version, error);
             }

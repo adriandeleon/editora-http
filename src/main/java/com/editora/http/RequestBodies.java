@@ -110,6 +110,9 @@ final class RequestBodies {
             String contentType,
             List<String[]> headers,
             List<String> warnings) {
+        if (GraphQl.is(request.method())) {
+            return graphQl(request, sub, warnings);
+        }
         // multipart/form-data: assemble the parts (inline and <@ parts substituted, < ./file parts streamed).
         if (Multipart.isMultipart(contentType)) {
             String boundary = Multipart.boundaryOf(contentType);
@@ -177,6 +180,21 @@ final class RequestBodies {
             return new Content(HttpRequest.BodyPublishers.noBody(), "", null, md -> {}, null, List.of());
         }
         return Content.of(encode(body, charset, warnings), body);
+    }
+
+    /**
+     * A GraphQL request's body: the query and its variables as one JSON object, always UTF-8 (JSON's own encoding).
+     * The query is written in the request; a {@code < file} body is refused rather than sent as something else.
+     */
+    private static Content graphQl(HttpFile.Parsed request, Function<String, String> sub, List<String> warnings) {
+        if (request.bodyRef() != null) {
+            return Content.unreadable(tr("http.graphql.bodyFile"));
+        }
+        GraphQl.Body g = GraphQl.body(sub.apply(request.body()), warnings);
+        if (g.json() == null) {
+            return Content.unreadable(g.problem() == null ? tr("http.graphql.noQuery") : g.problem());
+        }
+        return Content.of(g.json().getBytes(StandardCharsets.UTF_8), g.json());
     }
 
     /** What the history shows for a {@code < file} body: its text when small and textual, else a note. */

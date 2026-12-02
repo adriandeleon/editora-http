@@ -8,6 +8,9 @@ from Editora's `com.editora.http` package at Editora commit `f82724a66`.
   file `@vars`, dynamic variables, `$env`/`$dotenv` secrets and response references
 - **Running** (`HttpClientService`): redirects, cookies, digest auth, multipart, body files,
   `>>`/`>>!` response files
+- **GraphQL** (`GraphQl`): a JetBrains `GRAPHQL <url>` request is sent as a JSON `POST` of its query and the
+  variables object written after it (a blank line, then `{…}`). Queries and mutations only; a subscription, and
+  `WEBSOCKET` and `GRPC` requests, are refused
 - **Checks and scripts:** `@assert`/`@capture`, plus JavaScript handlers and pre-request scripts
   through Node.js (`NodeResponseScripts`)
 - **cURL** import and export, and the **command-line runner** (`HttpCli`)
@@ -29,7 +32,9 @@ Changes from Editora's copy:
   can use its own name.
 - `Messages` defaults to English when nobody calls `init` (the engine used outside Editora).
 - Four `HttpFile` line classifiers are package-private instead of private (for `HttpLayout`).
-- Messages are the 162 engine keys from Editora's bundles, in all eight languages (en, it, es, fr, pt, de, nl, pl).
+- Messages are the 162 engine keys from Editora's bundles plus four for GraphQL, in all eight languages (en, it,
+  es, fr, pt, de, nl, pl).
+- `GRAPHQL` requests are sent (`GraphQl`); Editora's copy refuses them.
 - `DebugScriptsIntegrationTest` and one `LaunchConfig` assertion stay in Editora (they test its
   debugger).
 

@@ -149,9 +149,12 @@ class HttpSecretPreviewTest {
         assertFalse(plain.hostFromResponse());
         assertFalse(plain.hostUnfixed());
         assertFalse(
-                preview("GRAPHQL http://h.test/?k={{$env PATH}}\n\nquery { a }\n")
+                preview("WEBSOCKET ws://h.test/?k={{$env PATH}}\n").sendable(), "never sent");
+        assertTrue(preview("GRAPHQL http://h.test/?k={{$env PATH}}\n\nquery { a }\n").sendable());
+        assertFalse(
+                preview("GRAPHQL http://h.test/?k={{$env PATH}}\n\nsubscription { a }\n")
                         .sendable(),
-                "never sent");
+                "a subscription is never sent");
         SecretApproval.Preview chained =
                 preview("@base = {{login.response.body.$.next}}\nGET {{base}}?k={{$env PATH}}\n");
         assertTrue(chained.hostFromResponse(), "a host an earlier response chooses, through an @var line");
