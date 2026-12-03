@@ -136,6 +136,9 @@ public final class HttpClientService {
     /** Preserves a file a {@code >>!} redirect is about to replace; see {@link ResponseRedirects.Guard}. */
     private volatile ResponseRedirects.Guard guard = ResponseRedirects.Guard.UNPROTECTED;
 
+    /** Opens the browser and shows device codes for an OAuth 2.0 sign-in ({@link OAuth2}); none by default. */
+    private volatile OAuth2.Agent oauthAgent = OAuth2.Agent.NONE;
+
     /** Where results and progress are delivered: the JavaFX thread in the editor, the run's worker on the command line. */
     private final Executor callbacks;
 
@@ -169,6 +172,14 @@ public final class HttpClientService {
      */
     public void setRedirectGuard(ResponseRedirects.Guard guard) {
         this.guard = guard == null ? ResponseRedirects.Guard.UNPROTECTED : guard;
+    }
+
+    /**
+     * Sets who opens the browser for an OAuth 2.0 sign-in and shows a device sign-in's code ({@link OAuth2}). Called
+     * on the worker thread of the run.
+     */
+    public void setOAuthAgent(OAuth2.Agent agent) {
+        this.oauthAgent = agent == null ? OAuth2.Agent.NONE : agent;
     }
 
     /**
@@ -634,7 +645,9 @@ public final class HttpClientService {
         // The variables this request sees: the environment's, then the @var lines above it (in order), resolved
         // now — so they may use an earlier response or $dotenv beside the file. What cannot be resolved is
         // collected (in the caller's `unresolved`, so a failure still reports it) and never sent silently as "".
-        HttpVars.Scope scope = HttpVars.scope(vars, request.variables(), now, captured, baseDir);
+        // An {{$auth.token("id")}} is acquired here, on the worker, the first time a send needs it (OAuth2).
+        HttpVars.Scope scope = HttpVars.scope(
+                vars, request.variables(), now, captured, baseDir, new OAuth2.Tokens(oauthAgent, handle::isCancelled));
         Function<String, String> sub = s -> HttpVars.substitute(s, scope, now, captured, baseDir, unresolved);
         PreparedRequest p = PreparedRequest.of(request, baseDir, sub);
         String method = p.method();
@@ -657,7 +670,9 @@ public final class HttpClientService {
                 ? request.error()
                 : bc.problem() != null
                         ? tr("http.request.notSent", bc.problem())
-                        : SecretApproval.refusalFor(approval, unresolved, p.targetUrl());
+                        : unresolved.authProblem() != null
+                                ? handle.isCancelled() ? CANCELLED : tr("http.request.notSent", unresolved.authProblem())
+                                : SecretApproval.refusalFor(approval, unresolved, p.targetUrl());
         if (whyNot != null) {
             if (!unresolved.secretReads().isEmpty()) {
                 // Nothing goes out, so nothing it read is shown or kept: it is reported from the dry resolution, with

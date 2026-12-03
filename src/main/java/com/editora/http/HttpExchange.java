@@ -44,7 +44,8 @@ public record HttpExchange(
      * @param httpVersion     the protocol version the request asked for ({@code HTTP/1.1}, {@code HTTP/2}), or null
      * @param finalUrl        the URL the response finally came from when redirects were followed, else null
      * @param noLog           the request carries {@code @no-log}: keep it out of any saved history
-     * @param secretValues    the values the run read from the process environment or {@code .env}, to be masked in
+     * @param secretValues    the values the run read from the process environment or {@code .env}, and the OAuth
+     *                        tokens it sent ({@link OAuth2}), to be masked in
      *                        whatever is kept of it; in memory only, never saved
      */
     public record Details(

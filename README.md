@@ -11,6 +11,11 @@ from Editora's `com.editora.http` package at Editora commit `f82724a66`.
 - **GraphQL** (`GraphQl`): a JetBrains `GRAPHQL <url>` request is sent as a JSON `POST` of its query and the
   variables object written after it (a blank line, then `{…}`). Queries and mutations only; a subscription, and
   `WEBSOCKET` and `GRPC` requests, are refused
+- **OAuth 2.0** (`OAuth2`): an environment's `"Security": {"Auth": {"<id>": {…}}}`, the JetBrains form, and
+  `{{$auth.token("<id>")}}` / `{{$auth.idToken("<id>")}}` in a request. Authorization Code (with PKCE), Implicit,
+  Client Credentials, Password, Device Authorization and Mock. The browser flows open the user's browser through
+  the host's `OAuth2.Agent` and return to a loopback Redirect URL (`OAuthLoopback`). Tokens stay in memory for the
+  process, are refreshed when they expire, and are masked like secrets
 - **Checks and scripts:** `@assert`/`@capture`, plus JavaScript handlers and pre-request scripts
   through Node.js (`NodeResponseScripts`)
 - **cURL** import and export, and the **command-line runner** (`HttpCli`)
@@ -32,12 +37,15 @@ Changes from Editora's copy:
   can use its own name.
 - `Messages` defaults to English when nobody calls `init` (the engine used outside Editora).
 - Four `HttpFile` line classifiers are package-private instead of private (for `HttpLayout`).
-- Messages are the 162 engine keys from Editora's bundles plus four for GraphQL, in all eight languages (en, it,
+- Messages are the 162 engine keys from Editora's bundles plus four for GraphQL and 22 for OAuth 2.0, in all
+  eight languages (en, it,
   es, fr, pt, de, nl, pl).
 - `GRAPHQL` requests are sent (`GraphQl`); Editora's copy refuses them.
+- OAuth 2.0 (`OAuth2`, `OAuthLoopback`) is new: `HttpClientService.setOAuthAgent` gives it a browser, and
+  `HttpCli` prints the sign-in page and tries to open it.
 - `DebugScriptsIntegrationTest` and one `LaunchConfig` assertion stay in Editora (they test its
   debugger).
 
 ```bash
-mvn install     # 555 tests; installs io.github.adriandeleon:editora-http (the pom's version) to ~/.m2
+mvn install     # 572 tests; installs io.github.adriandeleon:editora-http (the pom's version) to ~/.m2
 ```

@@ -2,6 +2,7 @@ package com.editora.http;
 
 import java.io.IOException;
 import java.io.PrintStream;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
@@ -17,8 +18,11 @@ import java.util.function.BooleanSupplier;
 
 import com.editora.http.support.ConfigManager;
 import com.editora.http.support.Messages;
+import com.editora.http.support.Os;
 import com.editora.http.support.ProcessRunner;
 import org.jspecify.annotations.Nullable;
+
+import static com.editora.http.support.Messages.tr;
 
 /**
  * {@code editora http [options] FILE...}: runs the requests of {@code .http} files from the command line, without a
@@ -97,6 +101,38 @@ public final class HttpCli {
         return main(args);
     }
 
+    /**
+     * How the runner signs in for OAuth 2.0: it prints the page to open (and a device sign-in's code) on {@code err}
+     * and tries to open the page in the default browser, so a run on a machine without one still works.
+     */
+    static OAuth2.Agent consoleAgent(PrintStream err) {
+        return new OAuth2.Agent() {
+            @Override
+            public void browse(URI uri) {
+                err.println(tr("http.cli.oauth.open", uri));
+                List<String> command =
+                        switch (Os.current()) {
+                            case MAC -> List.of("open", uri.toString());
+                            case WINDOWS -> List.of("rundll32", "url.dll,FileProtocolHandler", uri.toString());
+                            case LINUX -> List.of("xdg-open", uri.toString());
+                        };
+                try {
+                    new ProcessBuilder(command)
+                            .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                            .redirectError(ProcessBuilder.Redirect.DISCARD)
+                            .start();
+                } catch (IOException | RuntimeException noBrowser) {
+                    // the page is printed: the user opens it
+                }
+            }
+
+            @Override
+            public void showDeviceCode(String configId, String userCode, URI verificationUri) {
+                err.println(tr("http.cli.oauth.device", configId, userCode, verificationUri));
+            }
+        };
+    }
+
     static int run(List<String> args, PrintStream out, PrintStream err) {
         Options o;
         try {
@@ -122,6 +158,7 @@ public final class HttpCli {
             runs.add(run);
         }
         HttpClientService service = new HttpClientService(Runnable::run); // results on the worker: no JavaFX
+        service.setOAuthAgent(consoleAgent(err));
         Report report = new Report();
         try {
             for (FileRun run : runs) {
