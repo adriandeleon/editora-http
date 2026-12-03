@@ -16,6 +16,9 @@ from Editora's `com.editora.http` package at Editora commit `f82724a66`.
   Client Credentials, Password, Device Authorization and Mock. The browser flows open the user's browser through
   the host's `OAuth2.Agent` and return to a loopback Redirect URL (`OAuthLoopback`). Tokens stay in memory for the
   process, are refreshed when they expire, and are masked like secrets
+- **Import** (`ApiImport`): an OpenAPI 3.x or Swagger 2.0 document (JSON or YAML) or a Postman collection or
+  environment as `.http` files and env files: a file per tag or folder, `{{variables}}` for servers, path and query
+  parameters, example bodies built from the schemas, and auth as headers or an OAuth 2.0 configuration
 - **Checks and scripts:** `@assert`/`@capture`, plus JavaScript handlers and pre-request scripts
   through Node.js (`NodeResponseScripts`)
 - **cURL** import and export, and the **command-line runner** (`HttpCli`)
@@ -37,15 +40,17 @@ Changes from Editora's copy:
   can use its own name.
 - `Messages` defaults to English when nobody calls `init` (the engine used outside Editora).
 - Four `HttpFile` line classifiers are package-private instead of private (for `HttpLayout`).
-- Messages are the 162 engine keys from Editora's bundles plus four for GraphQL and 22 for OAuth 2.0, in all
+- Messages are the 162 engine keys from Editora's bundles plus four for GraphQL, 22 for OAuth 2.0 and 12 for importing, in all
   eight languages (en, it,
   es, fr, pt, de, nl, pl).
 - `GRAPHQL` requests are sent (`GraphQl`); Editora's copy refuses them.
+- Importing OpenAPI, Swagger and Postman (`ApiImport`, `OpenApiImport`, `PostmanImport`) is new. It adds
+  `jackson-dataformat-yaml`.
 - OAuth 2.0 (`OAuth2`, `OAuthLoopback`) is new: `HttpClientService.setOAuthAgent` gives it a browser, and
   `HttpCli` prints the sign-in page and tries to open it.
 - `DebugScriptsIntegrationTest` and one `LaunchConfig` assertion stay in Editora (they test its
   debugger).
 
 ```bash
-mvn install     # 572 tests; installs io.github.adriandeleon:editora-http (the pom's version) to ~/.m2
+mvn install     # 580 tests; installs io.github.adriandeleon:editora-http (the pom's version) to ~/.m2
 ```
