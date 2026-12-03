@@ -76,6 +76,7 @@ public final class HttpVars {
         private final Set<String> responseReads = new LinkedHashSet<>();
         private final Set<String> dynamicReads = new LinkedHashSet<>();
         private final Set<String> sessionReads = new LinkedHashSet<>();
+        private @Nullable String authProblem;
         private final boolean dry;
 
         public Unresolved() {
@@ -107,7 +108,18 @@ public final class HttpVars {
                 responseReads.addAll(other.responseReads);
                 dynamicReads.addAll(other.dynamicReads);
                 sessionReads.addAll(other.sessionReads);
+                if (authProblem == null) {
+                    authProblem = other.authProblem;
+                }
             }
+        }
+
+        /**
+         * Why an {@code {{$auth.token(…)}}} this resolution needed has no token (the first such reason), or null: a
+         * request without its token is not sent.
+         */
+        public @Nullable String authProblem() {
+            return authProblem;
         }
 
         /**
@@ -174,10 +186,16 @@ public final class HttpVars {
     public static final class Scope {
         private final Map<String, String> values;
         private final Map<String, Unresolved> missing;
+        private final @Nullable TokenLookup tokens;
 
         private Scope(Map<String, String> values, Map<String, Unresolved> missing) {
+            this(values, missing, null);
+        }
+
+        private Scope(Map<String, String> values, Map<String, Unresolved> missing, @Nullable TokenLookup tokens) {
             this.values = values;
             this.missing = missing;
+            this.tokens = tokens;
         }
 
         /** A scope of already-resolved {@code values}. */
@@ -235,6 +253,32 @@ public final class HttpVars {
             @Nullable CapturedResponses captured,
             @Nullable Path dir,
             boolean dry) {
+        return scope(envVars, fileVars, now, captured, dir, dry, null);
+    }
+
+    /**
+     * As {@link #scope(Map, List, ZonedDateTime, CapturedResponses, Path)} for a send: an {@code {{$auth.token(…)}}}
+     * in the request or an {@code @var} line gets its token from {@code tokens} (acquiring it if need be), with the
+     * auth configuration read from this environment.
+     */
+    static Scope scope(
+            Map<String, String> envVars,
+            List<String[]> fileVars,
+            ZonedDateTime now,
+            @Nullable CapturedResponses captured,
+            @Nullable Path dir,
+            OAuth2.Tokens tokens) {
+        return scope(envVars, fileVars, now, captured, dir, false, tokens);
+    }
+
+    private static Scope scope(
+            Map<String, String> envVars,
+            List<String[]> fileVars,
+            ZonedDateTime now,
+            @Nullable CapturedResponses captured,
+            @Nullable Path dir,
+            boolean dry,
+            OAuth2.@Nullable Tokens oauth) {
         Map<String, String> raw = envVars == null ? Map.of() : envVars;
         Map<String, String> globals = captured == null ? Map.of() : captured.globals();
         if (!globals.isEmpty()) {
@@ -252,6 +296,12 @@ public final class HttpVars {
         for (String key : raw.keySet()) {
             env.resolve(key, new HashSet<>());
         }
+        TokenLookup tokens = null;
+        if (oauth != null) {
+            Map<String, String> asWritten = Map.copyOf(raw);
+            Map<String, String> resolved = Map.copyOf(values); // the environment's, before any @var line
+            tokens = ref -> oauth.token(ref, asWritten, resolved);
+        }
         if (fileVars != null) {
             for (String[] pair : fileVars) {
                 Unresolved local = new Unresolved(dry);
@@ -259,12 +309,12 @@ public final class HttpVars {
                     local.sessionReads.add(pair[0]); // set by a pre-request script
                 }
                 Scope current = new Scope(values, missing);
-                String v = expand(pair[1], current::has, current::value, now, captured, dir, local);
+                String v = expand(pair[1], current::has, current::value, now, captured, dir, local, tokens);
                 values.put(pair[0], v);
                 missing.put(pair[0], local);
             }
         }
-        return new Scope(values, missing);
+        return new Scope(values, missing, tokens);
     }
 
     /** Resolves environment values that refer to other environment values, depth-first with a cycle guard. */
@@ -314,7 +364,8 @@ public final class HttpVars {
                     now,
                     null,
                     dir,
-                    local);
+                    local,
+                    IN_ENVIRONMENT);
             inProgress.remove(key);
             values.put(key, v);
             missing.put(key, local);
@@ -348,8 +399,19 @@ public final class HttpVars {
             @Nullable Path dir,
             Unresolved unresolved) {
         Scope s = scope == null ? Scope.of(Map.of()) : scope;
-        return expand(text, s::has, s::value, now, captured, dir, unresolved);
+        return expand(text, s::has, s::value, now, captured, dir, unresolved, s.tokens);
     }
+
+    /** Where an {@code {{$auth.token(…)}}} gets its token: from a send's {@link OAuth2.Tokens}. */
+    @FunctionalInterface
+    private interface TokenLookup {
+        String token(OAuth2.Ref ref);
+    }
+
+    /** Marks a resolution of environment values, where a token cannot be used. */
+    private static final TokenLookup IN_ENVIRONMENT = ref -> {
+        throw new OAuth2.Failure(tr("http.oauth.inEnvironment"));
+    };
 
     @FunctionalInterface
     private interface Has {
@@ -369,7 +431,8 @@ public final class HttpVars {
             ZonedDateTime now,
             @Nullable CapturedResponses captured,
             @Nullable Path dir,
-            Unresolved sink) {
+            Unresolved sink,
+            @Nullable TokenLookup tokens) {
         if (text == null || text.isEmpty()) {
             return text == null ? "" : text;
         }
@@ -383,7 +446,7 @@ public final class HttpVars {
         while (m.find()) {
             sb.append(unescape(text.substring(last, m.start()))); // an escaped \{{ goes out as a literal {{
             String name = m.group(1).strip();
-            sb.append(one(name, has, value, now, captured, dir, out));
+            sb.append(one(name, has, value, now, captured, dir, out, tokens));
             last = m.end();
         }
         sb.append(unescape(text.substring(last)));
@@ -397,8 +460,12 @@ public final class HttpVars {
             ZonedDateTime now,
             @Nullable CapturedResponses captured,
             @Nullable Path dir,
-            Unresolved sink) {
+            Unresolved sink,
+            @Nullable TokenLookup tokens) {
         String[] reason = new String[1];
+        if (OAuth2.looksLikeRef(name)) {
+            return token(name, sink, tokens);
+        }
         if (DynamicVars.isSecretSource(name)) {
             sink.secretReads.add(name); // what the trust gate asks about: exactly what is read here
             if (sink.dry) {
@@ -435,6 +502,32 @@ public final class HttpVars {
         }
         sink.add(ref(name), tr("http.unresolved.reason.undefined"));
         return "";
+    }
+
+    /**
+     * An {@code {{$auth.token(…)}}}: the token when the resolution is a send's; kept as written when it is not (a
+     * dry run, a preview, Copy as cURL), so no token is shown or acquired; unresolved inside an environment value.
+     */
+    private static String token(String name, Unresolved sink, @Nullable TokenLookup tokens) {
+        OAuth2.Ref auth = OAuth2.ref(name);
+        if (auth == null) {
+            sink.add(ref(name), tr("http.oauth.badRef"));
+            return "";
+        }
+        if (sink.dry || tokens == null) {
+            return ref(name);
+        }
+        try {
+            String v = tokens.token(auth);
+            sink.secretValues.add(v);
+            return v;
+        } catch (OAuth2.Failure f) {
+            sink.add(ref(name), f.getMessage());
+            if (tokens != IN_ENVIRONMENT && sink.authProblem == null) {
+                sink.authProblem = f.getMessage();
+            }
+            return "";
+        }
     }
 
     private static String ref(String name) {

@@ -319,6 +319,9 @@ public final class HttpVariableIndex {
         if (name.isEmpty()) {
             return tr("http.unresolved.reason.undefined");
         }
+        if (OAuth2.looksLikeRef(name)) {
+            return OAuth2.problem(name, ctx.environment());
+        }
         if (DynamicVars.isDynamic(name)) {
             return DynamicVars.resolve(name, now, ctx.dotenvDir(), why) == null ? why[0] : null;
         }
