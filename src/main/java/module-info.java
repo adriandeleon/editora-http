@@ -4,6 +4,7 @@ module com.editora.http {
     requires static javafx.graphics;
     requires java.net.http;
     requires com.fasterxml.jackson.databind;
+    requires com.fasterxml.jackson.dataformat.yaml;
 
     exports com.editora.http;
     exports com.editora.http.support;
