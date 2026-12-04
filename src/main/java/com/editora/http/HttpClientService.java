@@ -136,6 +136,15 @@ public final class HttpClientService {
     /** Preserves a file a {@code >>!} redirect is about to replace; see {@link ResponseRedirects.Guard}. */
     private volatile ResponseRedirects.Guard guard = ResponseRedirects.Guard.UNPROTECTED;
 
+    /** The proxy requests go through ({@link HttpNetwork}); the system's by default. */
+    private volatile HttpNetwork.ProxySettings proxy = HttpNetwork.ProxySettings.SYSTEM;
+
+    /** Whether servers' certificates are checked; an environment can still turn it off for itself. */
+    private volatile boolean verifyCertificates = true;
+
+    /** The process environment, for {@code HTTPS_PROXY} and friends (a test gives its own). */
+    volatile Map<String, String> processEnv = System.getenv();
+
     /** Opens the browser and shows device codes for an OAuth 2.0 sign-in ({@link OAuth2}); none by default. */
     private volatile OAuth2.Agent oauthAgent = OAuth2.Agent.NONE;
 
@@ -172,6 +181,24 @@ public final class HttpClientService {
      */
     public void setRedirectGuard(ResponseRedirects.Guard guard) {
         this.guard = guard == null ? ResponseRedirects.Guard.UNPROTECTED : guard;
+    }
+
+    /** Sets the proxy the next runs go through (a run in flight keeps its own). */
+    public void setProxy(HttpNetwork.ProxySettings proxy) {
+        this.proxy = proxy == null ? HttpNetwork.ProxySettings.SYSTEM : proxy;
+    }
+
+    /**
+     * Sets whether servers' certificates are checked. Off, every HTTPS request is sent with a warning that the server
+     * was not verified; an environment's {@code "verifyHostCertificate": false} does the same for itself alone.
+     */
+    public void setVerifyCertificates(boolean verify) {
+        this.verifyCertificates = verify;
+    }
+
+    /** What a session's clients and an OAuth token request are built with: the proxy. */
+    private HttpNetwork.Route route() {
+        return HttpNetwork.route(proxy, processEnv);
     }
 
     /**
@@ -240,13 +267,30 @@ public final class HttpClientService {
      */
     private static final class Session implements AutoCloseable {
         private final CookieManager cookies;
+        private final HttpNetwork.Route route;
         private final Map<ClientKey, HttpClient> clients = new HashMap<>();
+        private final Map<String, javax.net.ssl.SSLContext> ssl = new HashMap<>();
 
-        Session(CookieManager cookies) {
+        Session(CookieManager cookies, HttpNetwork.Route route) {
             this.cookies = cookies;
+            this.route = route;
         }
 
-        HttpClient client(ClientKey key) {
+        /** The SSL context for {@code tls} (null: Java's default), built once per run. */
+        javax.net.ssl.@Nullable SSLContext ssl(HttpNetwork.Tls tls, @Nullable Path dir)
+                throws HttpNetwork.TlsProblem {
+            if (tls.isDefault()) {
+                return null;
+            }
+            javax.net.ssl.SSLContext kept = ssl.get(tls.fingerprint());
+            if (kept == null) {
+                kept = HttpNetwork.context(tls, dir);
+                ssl.put(tls.fingerprint(), kept);
+            }
+            return kept;
+        }
+
+        HttpClient client(ClientKey key, javax.net.ssl.@Nullable SSLContext context) {
             return clients.computeIfAbsent(key, k -> {
                 HttpClient.Builder b = HttpClient.newBuilder()
                         .connectTimeout(k.connectTimeout())
@@ -254,6 +298,10 @@ public final class HttpClientService {
                         .followRedirects(k.noRedirect() ? HttpClient.Redirect.NEVER : HttpClient.Redirect.NORMAL);
                 if (!k.noCookieJar()) {
                     b.cookieHandler(cookies);
+                }
+                network(b, route);
+                if (context != null) {
+                    b.sslContext(context);
                 }
                 return b.build();
             });
@@ -267,7 +315,22 @@ public final class HttpClientService {
     }
 
     private record ClientKey(
-            boolean noRedirect, boolean noCookieJar, Duration connectTimeout, HttpClient.Version version) {}
+            boolean noRedirect,
+            boolean noCookieJar,
+            Duration connectTimeout,
+            HttpClient.Version version,
+            String tls) {}
+
+    /** Puts {@code route}'s proxy and proxy credentials on {@code b}. */
+    static HttpClient.Builder network(HttpClient.Builder b, HttpNetwork.Route route) {
+        if (route.selector() != null) {
+            b.proxy(route.selector());
+        }
+        if (route.authenticator() != null) {
+            b.authenticator(route.authenticator());
+        }
+        return b;
+    }
 
     /**
      * Runs a single request off-thread (its own cookie jar), resolving {@code {{name.response…}}} against
@@ -323,7 +386,7 @@ public final class HttpClientService {
             // drained the FX thread could look before the result was posted (CI run 46288468313).
             try {
                 HttpExchange ex;
-                try (Session session = new Session(new CookieManager())) {
+                try (Session session = new Session(new CookieManager(), route())) {
                     RunEnvironment.Snapshot env = read(environment);
                     HttpFile.Parsed request = parsed.withWarningsFirst(env.problems());
                     Map<String, String> vars = env.variables();
@@ -395,7 +458,7 @@ public final class HttpClientService {
         exec.submit(() -> {
             List<HttpExchange> out = new ArrayList<>();
             try { // the result is posted before the run leaves `active`, as in run
-                try (Session session = new Session(new CookieManager())) {
+                try (Session session = new Session(new CookieManager(), route())) {
                     RunEnvironment.Snapshot env = read(environment);
                     List<HttpFile.Parsed> requests = parsed.stream()
                             .map(r -> r.withWarningsFirst(env.problems()))
@@ -647,7 +710,8 @@ public final class HttpClientService {
         // collected (in the caller's `unresolved`, so a failure still reports it) and never sent silently as "".
         // An {{$auth.token("id")}} is acquired here, on the worker, the first time a send needs it (OAuth2).
         HttpVars.Scope scope = HttpVars.scope(
-                vars, request.variables(), now, captured, baseDir, new OAuth2.Tokens(oauthAgent, handle::isCancelled));
+                vars, request.variables(), now, captured, baseDir, new OAuth2.Tokens(oauthAgent, handle::isCancelled)
+                        .through(b -> network(b, route())));
         Function<String, String> sub = s -> HttpVars.substitute(s, scope, now, captured, baseDir, unresolved);
         PreparedRequest p = PreparedRequest.of(request, baseDir, sub);
         String method = p.method();
@@ -666,13 +730,27 @@ public final class HttpClientService {
         // prompt did not name.
         List<String> notSentWarnings =
                 request.error() == null && bc.problem() != null ? List.of(bc.problem()) : List.of();
+        // TLS as the environment sets it (SSLConfiguration), the app's setting under it.
+        HttpNetwork.Tls tls = HttpNetwork.tls(scope.values(), verifyCertificates);
+        javax.net.ssl.SSLContext sslContext = null;
+        String tlsProblem = null;
+        try {
+            sslContext = session.ssl(tls, baseDir);
+        } catch (HttpNetwork.TlsProblem problem) {
+            tlsProblem = problem.getMessage();
+        }
+        if (!tls.verify() && url.regionMatches(true, 0, "https:", 0, 6)) {
+            warnings.add(tr("http.tls.notVerified"));
+        }
         String whyNot = request.error() != null
                 ? request.error()
                 : bc.problem() != null
                         ? tr("http.request.notSent", bc.problem())
                         : unresolved.authProblem() != null
                                 ? handle.isCancelled() ? CANCELLED : tr("http.request.notSent", unresolved.authProblem())
-                                : SecretApproval.refusalFor(approval, unresolved, p.targetUrl());
+                                : tlsProblem != null
+                                        ? tr("http.request.notSent", tlsProblem)
+                                        : SecretApproval.refusalFor(approval, unresolved, p.targetUrl());
         if (whyNot != null) {
             if (!unresolved.secretReads().isEmpty()) {
                 // Nothing goes out, so nothing it read is shown or kept: it is reported from the dry resolution, with
@@ -701,8 +779,14 @@ public final class HttpClientService {
             bc.release(); // cancel() ran before the body was registered
         }
         try {
-            HttpClient client = session.client(new ClientKey(
-                    request.directives().noRedirect(), request.directives().noCookieJar(), connect, version.version()));
+            HttpClient client = session.client(
+                    new ClientKey(
+                            request.directives().noRedirect(),
+                            request.directives().noCookieJar(),
+                            connect,
+                            version.version(),
+                            tls.isDefault() ? "" : tls.fingerprint()),
+                    sslContext);
             // Under @timeout the limit also applies to the silence between body reads, as a read timeout would.
             Duration idle = explicitTimeout ? timeout : null;
 

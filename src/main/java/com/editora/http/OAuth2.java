@@ -210,10 +210,17 @@ public final class OAuth2 {
     public static final class Tokens {
         private final Agent agent;
         private final BooleanSupplier cancelled;
+        private java.util.function.UnaryOperator<HttpClient.Builder> network = b -> b;
 
         public Tokens(Agent agent, BooleanSupplier cancelled) {
             this.agent = agent == null ? Agent.NONE : agent;
             this.cancelled = cancelled == null ? () -> false : cancelled;
+        }
+
+        /** Sends the token requests through what {@code network} puts on a client (the app's proxy). */
+        Tokens through(java.util.function.UnaryOperator<HttpClient.Builder> network) {
+            this.network = network == null ? b -> b : network;
+            return this;
         }
 
         /**
@@ -516,9 +523,9 @@ public final class OAuth2 {
         }
 
         private HttpResponse<String> send(Config c, URI uri, HttpRequest request) {
-            HttpClient client = HttpClient.newBuilder()
-                    .connectTimeout(CONNECT_TIMEOUT)
-                    .followRedirects(HttpClient.Redirect.NEVER)
+            HttpClient client = network.apply(HttpClient.newBuilder()
+                            .connectTimeout(CONNECT_TIMEOUT)
+                            .followRedirects(HttpClient.Redirect.NEVER))
                     .build();
             CompletableFuture<HttpResponse<String>> pending =
                     client.sendAsync(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));

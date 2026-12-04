@@ -71,7 +71,9 @@ public final class HttpCli {
             @Nullable Path reportDir,
             boolean scripts,
             String node,
-            boolean help) {}
+            boolean help,
+            HttpNetwork.ProxySettings proxy,
+            boolean insecure) {}
 
     private HttpCli() {}
 
@@ -159,6 +161,8 @@ public final class HttpCli {
         }
         HttpClientService service = new HttpClientService(Runnable::run); // results on the worker: no JavaFX
         service.setOAuthAgent(consoleAgent(err));
+        service.setProxy(o.proxy());
+        service.setVerifyCertificates(!o.insecure());
         Report report = new Report();
         try {
             for (FileRun run : runs) {
@@ -199,6 +203,9 @@ public final class HttpCli {
         Path reportDir = null;
         boolean scripts = true;
         String node = "";
+        String proxyUrl = null;
+        boolean noProxy = false;
+        boolean insecure = false;
         boolean help = false;
         boolean filesOnly = false;
         for (int i = 0; i < args.size(); i++) {
@@ -239,12 +246,26 @@ public final class HttpCli {
                 case "-r", "--report" -> reportDir = Path.of(inline == null || inline.isBlank() ? "reports" : inline);
                 case "--no-scripts" -> scripts = false;
                 case "--node" -> node = v;
+                case "--proxy" -> proxyUrl = v;
+                case "--no-proxy" -> noProxy = true;
+                case "-k", "--insecure" -> insecure = true;
                 default -> throw new IllegalArgumentException("unknown option: " + a);
             }
         }
         if (!help && files.isEmpty()) {
             throw new IllegalArgumentException("no .http file given");
         }
+        if (noProxy && proxyUrl != null) {
+            throw new IllegalArgumentException("--proxy and --no-proxy cannot be used together");
+        }
+        HttpNetwork.ProxySettings proxy = noProxy
+                ? HttpNetwork.ProxySettings.NONE
+                : proxyUrl == null
+                        ? HttpNetwork.ProxySettings.SYSTEM
+                        : HttpNetwork.ProxySettings.parse(
+                                proxyUrl,
+                                HttpNetwork.ProxySettings.hosts(
+                                        System.getenv().getOrDefault("NO_PROXY", System.getenv("no_proxy"))));
         return new Options(
                 List.copyOf(files),
                 env,
@@ -256,7 +277,9 @@ public final class HttpCli {
                 reportDir,
                 scripts,
                 node,
-                help);
+                help,
+                proxy,
+                insecure);
     }
 
     /** Options that take a value, as the next argument or after {@code =}. */
@@ -271,10 +294,12 @@ public final class HttpCli {
             "--private-env-variables",
             "-L",
             "--log-level",
-            "--node");
+            "--node",
+            "--proxy");
 
     /** Options that take none. ({@code --report} takes one only as {@code --report=DIR}.) */
-    private static final Set<String> FLAGS = Set.of("--", "-h", "--help", "-r", "--no-scripts");
+    private static final Set<String> FLAGS =
+            Set.of("--", "-h", "--help", "-r", "--no-scripts", "--no-proxy", "-k", "--insecure");
 
     private static void pair(String nameValue, Map<String, String> into, @Nullable List<String> secrets) {
         int eq = nameValue.indexOf('=');
@@ -659,6 +684,10 @@ public final class HttpCli {
                       --no-scripts                 Do not run JavaScript handlers or pre-request
                                                    scripts (they need Node.js)
                       --node <path>                The Node.js to run them with (default: node)
+                      --proxy <url>                Send through this proxy (http://user:pass@host:port);
+                                                   by default HTTPS_PROXY/HTTP_PROXY and NO_PROXY
+                      --no-proxy                   Send directly, whatever the environment says
+                  -k, --insecure                   Do not check servers' certificates
                   -h, --help                       Print this help and exit
 
                 Secrets ($processEnv, $env, $dotenv) are read and scripts run without asking:
