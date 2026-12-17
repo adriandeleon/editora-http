@@ -413,12 +413,13 @@ class HttpEngineIntegrationTest {
     // --- B17: redirects -------------------------------------------------------------------------------------
 
     @Test
-    void aRedirectToAnotherHostNamesTheHeadersThatWentAlong() throws Exception {
+    void aRedirectToAnotherHostNamesTheHeadersLeftBehind() throws Exception {
         HttpExchange ex = run("GET " + url("/cross") + "\nX-Api-Key: k\nAccept: */*\n", null);
         assertEquals("landed", ex.result().body());
         assertEquals("http://localhost:" + otherPort + "/landed", ex.details().finalUrl());
+        assertEquals(List.of("landed x-api-key=null"), seen, "the key is not sent to the other host");
         String w = String.join(" | ", ex.result().warnings());
-        assertTrue(w.contains("localhost:" + otherPort) && w.contains("X-Api-Key"), w);
+        assertTrue(w.contains("localhost:" + otherPort) && w.contains("not sent there: X-Api-Key"), w);
         assertFalse(w.contains("Accept"), w);
     }
 
