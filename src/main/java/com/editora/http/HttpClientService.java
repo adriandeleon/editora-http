@@ -86,7 +86,10 @@ public final class HttpClientService {
     /** How long a response body may keep arriving after its headers before the run is stopped. */
     private static final Duration DEFAULT_BODY_DEADLINE = Duration.ofMinutes(5);
 
-    /** The JDK client's limit on the exchanges of one request (the original one plus the redirects followed). */
+    /**
+     * The limit on the exchanges of one request (the original one plus the redirects followed): the JDK client's, read
+     * from the same property, as the redirects are followed here ({@link RedirectPolicy}).
+     */
     static final int REDIRECT_LIMIT = Integer.getInteger("jdk.httpclient.redirects.retrylimit", 5);
 
     /**
@@ -295,7 +298,8 @@ public final class HttpClientService {
                 HttpClient.Builder b = HttpClient.newBuilder()
                         .connectTimeout(k.connectTimeout())
                         .version(k.version())
-                        .followRedirects(k.noRedirect() ? HttpClient.Redirect.NEVER : HttpClient.Redirect.NORMAL);
+                        // Redirects are followed by send(), which drops credentials on the way to another origin.
+                        .followRedirects(HttpClient.Redirect.NEVER);
                 if (!k.noCookieJar()) {
                     b.cookieHandler(cookies);
                 }
@@ -315,7 +319,6 @@ public final class HttpClientService {
     }
 
     private record ClientKey(
-            boolean noRedirect,
             boolean noCookieJar,
             Duration connectTimeout,
             HttpClient.Version version,
@@ -781,7 +784,6 @@ public final class HttpClientService {
         try {
             HttpClient client = session.client(
                     new ClientKey(
-                            request.directives().noRedirect(),
                             request.directives().noCookieJar(),
                             connect,
                             version.version(),
@@ -790,15 +792,16 @@ public final class HttpClientService {
             // Under @timeout the limit also applies to the silence between body reads, as a read timeout would.
             Duration idle = explicitTimeout ? timeout : null;
 
+            boolean follow = !request.directives().noRedirect();
             long t0 = System.nanoTime();
-            Received resp = send(handle, client, url, method, headers, timeout, idle, bc.publisher(), null);
+            Received resp = send(handle, client, url, method, headers, timeout, idle, bc.publisher(), null, follow);
             if (digest != null && resp.statusCode() == 401) {
                 List<String> challenges = resp.headers().allValues("WWW-Authenticate");
                 Map<String, String> challenge = DigestAuth.strongest(challenges);
                 if (challenge != null) {
                     String authz = DigestAuth.authorization(
                             digest, method, requestTarget(url), challenge, randomHex(), "00000001", bc.digestFeed());
-                    resp = send(handle, client, url, method, headers, timeout, idle, bc.publisher(), authz);
+                    resp = send(handle, client, url, method, headers, timeout, idle, bc.publisher(), authz, follow);
                 } else if (DigestAuth.offersDigest(challenges)) {
                     warnings.add(tr("status.http.warn.digestUnsupported", String.join(" | ", challenges)));
                 }
@@ -836,8 +839,9 @@ public final class HttpClientService {
                     resp.redirects(),
                     resp.statusCode(),
                     resp.headers(),
-                    headers,
-                    !request.directives().noRedirect()));
+                    resp.droppedAt(),
+                    resp.dropped(),
+                    follow));
             boolean partial = resp.truncated() || resp.stopped() != null;
             List<String> written = new ArrayList<>();
             // Before the result is built: what the redirects saved (and refused to replace) is part of it.
@@ -899,7 +903,11 @@ public final class HttpClientService {
         IDLE
     }
 
-    /** A response read to the end (or to the size cap / a timer): status, headers, decoded bytes, and its path. */
+    /**
+     * A response read to the end (or to the size cap / a timer): status, headers, decoded bytes, and its path — the
+     * URIs that redirected to it, and the request headers left behind on the way to another origin (names only) with
+     * the first URI they were not sent to.
+     */
     private record Received(
             int statusCode,
             java.net.http.HttpHeaders headers,
@@ -910,7 +918,9 @@ public final class HttpClientService {
             @Nullable String overLayered,
             HttpClient.Version version,
             URI uri,
-            List<URI> redirects) {}
+            List<URI> redirects,
+            @Nullable URI droppedAt,
+            List<String> dropped) {}
 
     private static String withUrl(String message, String url) {
         return url.isBlank() ? message : message + "  (" + url + ")";
@@ -920,7 +930,9 @@ public final class HttpClientService {
      * Builds and sends one request and reads its body as bytes; {@code authOverride} (when non-null) sets the
      * Authorization header. The send is asynchronous so {@code handle} can cancel it; the body is decoded
      * ({@link ContentDecoding}) and streamed so it can be cut at the size cap, and a body still arriving at the
-     * deadline — or silent for longer than {@code idle} — is closed and returned as far as it got.
+     * deadline — or silent for longer than {@code idle} — is closed and returned as far as it got. With
+     * {@code follow}, redirects are followed here ({@link RedirectPolicy}), not by the client: the JDK's would send
+     * every custom header — an {@code X-Api-Key}, a {@code PRIVATE-TOKEN} — on to another origin.
      */
     private Received send(
             Handle handle,
@@ -931,14 +943,68 @@ public final class HttpClientService {
             Duration timeout,
             @Nullable Duration idle,
             HttpRequest.BodyPublisher publisher,
-            @Nullable String authOverride)
+            @Nullable String authOverride,
+            boolean follow)
             throws IOException, InterruptedException {
-        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(url)).timeout(timeout);
+        URI uri = URI.create(url);
+        String m = method;
+        List<String[]> sent = new ArrayList<>(headers);
+        if (authOverride != null) {
+            sent.add(new String[] {"Authorization", authOverride});
+        }
+        boolean withBody = publisher.contentLength() != 0; // -1: a length not known up front
+        List<URI> redirects = new ArrayList<>();
+        List<String> dropped = new ArrayList<>();
+        URI droppedAt = null;
+        while (true) {
+            HttpResponse<InputStream> resp = exchange(
+                    handle, client, uri, m, sent, timeout, withBody ? publisher : HttpRequest.BodyPublishers.noBody());
+            // As the JDK client: at most REDIRECT_LIMIT exchanges; the last 3xx is handed back as the response.
+            RedirectPolicy.Hop hop = follow && redirects.size() < REDIRECT_LIMIT - 1
+                    ? RedirectPolicy.next(
+                            uri,
+                            m,
+                            withBody,
+                            sent,
+                            resp.statusCode(),
+                            resp.headers().firstValue("Location").orElse(null))
+                    : null;
+            if (hop == null) {
+                return read(handle, resp, idle, redirects, droppedAt, dropped);
+            }
+            closeQuietly(resp.body()); // a redirect's body is not shown
+            if (handle.isCancelled()) {
+                throw new IOException(CANCELLED);
+            }
+            redirects.add(uri);
+            if (!hop.dropped().isEmpty() && droppedAt == null) {
+                droppedAt = hop.uri();
+            }
+            for (String name : hop.dropped()) {
+                if (dropped.stream().noneMatch(name::equalsIgnoreCase)) {
+                    dropped.add(name);
+                }
+            }
+            uri = hop.uri();
+            m = hop.method();
+            sent = hop.headers();
+            withBody = hop.keepBody();
+        }
+    }
+
+    /** Sends one request of a redirect chain and waits for its response headers; {@code handle} can cancel it. */
+    private static HttpResponse<InputStream> exchange(
+            Handle handle,
+            HttpClient client,
+            URI uri,
+            String method,
+            List<String[]> headers,
+            Duration timeout,
+            HttpRequest.BodyPublisher publisher)
+            throws IOException, InterruptedException {
+        HttpRequest.Builder b = HttpRequest.newBuilder(uri).timeout(timeout);
         for (String[] h : headers) {
             b.header(h[0], h[1]); // pre-validated by HttpHeaders.partition — un-sendable ones were surfaced
-        }
-        if (authOverride != null) {
-            b.header("Authorization", authOverride);
         }
         b.method(method, publisher);
         CompletableFuture<HttpResponse<InputStream>> future =
@@ -947,10 +1013,9 @@ public final class HttpClientService {
         if (handle.isCancelled()) {
             future.cancel(true); // cancel() raced the assignment above
         }
-        HttpResponse<InputStream> resp;
         try {
             // HttpRequest.timeout bounds the wait for the response headers; the margin only covers its slack.
-            resp = future.get(timeout.toMillis() + 5_000, TimeUnit.MILLISECONDS);
+            return future.get(timeout.toMillis() + 5_000, TimeUnit.MILLISECONDS);
         } catch (ExecutionException e) {
             Throwable cause = e.getCause() == null ? e : e.getCause();
             throw cause instanceof IOException io ? io : new IOException(cause.getMessage(), cause);
@@ -960,12 +1025,17 @@ public final class HttpClientService {
         } catch (CancellationException e) {
             throw new IOException(CANCELLED, e);
         }
-        List<URI> redirects = new ArrayList<>();
-        for (var prev = resp.previousResponse();
-                prev.isPresent();
-                prev = prev.get().previousResponse()) {
-            redirects.add(0, prev.get().uri());
-        }
+    }
+
+    /** Reads the body of the response a request ended with, as {@link #send} describes. */
+    private Received read(
+            Handle handle,
+            HttpResponse<InputStream> resp,
+            @Nullable Duration idle,
+            List<URI> redirects,
+            @Nullable URI droppedAt,
+            List<String> dropped)
+            throws IOException {
         AtomicReference<@Nullable Stop> stopped = new AtomicReference<>();
         try (InputStream raw = resp.body()) {
             handle.stream = raw;
@@ -989,7 +1059,9 @@ public final class HttpClientService {
                         decoded.tooManyLayers() ? decoded.undecoded() : null,
                         resp.version(),
                         resp.uri(),
-                        redirects);
+                        List.copyOf(redirects),
+                        droppedAt,
+                        List.copyOf(dropped));
             } finally {
                 watchdog.cancel(false);
             }

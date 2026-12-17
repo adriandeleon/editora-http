@@ -3,41 +3,29 @@ package com.editora.http;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
-import java.util.Set;
+
+import org.jspecify.annotations.Nullable;
 
 import static com.editora.http.support.Messages.tr;
 
 /** Warnings about where redirects led. Pure apart from the message catalog. */
 final class RedirectNotes {
 
-    /** Request headers that are not specific to one site, so their following a redirect is unremarkable. */
-    private static final Set<String> GENERIC = Set.of(
-            "accept",
-            "accept-language",
-            "accept-encoding",
-            "cache-control",
-            "content-type",
-            "user-agent",
-            "pragma",
-            "if-none-match",
-            "if-modified-since",
-            "origin",
-            "referer",
-            // stripped by the JDK client on a cross-host redirect
-            "authorization",
-            "cookie",
-            "proxy-authorization");
-
     private RedirectNotes() {}
 
+    /**
+     * The warnings about a response that {@code url} led to at {@code finalUri} through {@code redirects}:
+     * {@code dropped} names the request headers that were not sent on from {@code droppedAt}, the first URI of another
+     * origin ({@link RedirectPolicy}); never their values.
+     */
     static List<String> warnings(
             String url,
             URI finalUri,
             List<URI> redirects,
             int status,
             java.net.http.HttpHeaders responseHeaders,
-            List<String[]> requestHeaders,
+            @Nullable URI droppedAt,
+            List<String> dropped,
             boolean follow) {
         List<String> out = new ArrayList<>();
         URI start;
@@ -46,20 +34,13 @@ final class RedirectNotes {
         } catch (RuntimeException e) {
             return out;
         }
-        if (!redirects.isEmpty() && !sameOrigin(start, finalUri)) {
-            List<String> carried = new ArrayList<>();
-            for (String[] h : requestHeaders) {
-                if (!GENERIC.contains(h[0].toLowerCase(Locale.ROOT)) && !carried.contains(h[0])) {
-                    carried.add(h[0]);
-                }
-            }
-            out.add(
-                    carried.isEmpty()
-                            ? tr("status.http.warn.redirectedHost", HttpHosts.authority(finalUri))
-                            : tr(
-                                    "status.http.warn.redirectedHostHeaders",
-                                    HttpHosts.authority(finalUri),
-                                    String.join(", ", carried)));
+        if (!redirects.isEmpty() && !dropped.isEmpty()) {
+            out.add(tr(
+                    "status.http.warn.redirectedHostDropped",
+                    HttpHosts.authority(droppedAt == null ? finalUri : droppedAt),
+                    String.join(", ", dropped)));
+        } else if (!redirects.isEmpty() && !RedirectPolicy.sameOrigin(start, finalUri)) {
+            out.add(tr("status.http.warn.redirectedHost", HttpHosts.authority(finalUri)));
         }
         String location = responseHeaders.firstValue("Location").orElse(null);
         if (follow && status >= 300 && status < 400 && location != null) {
@@ -74,13 +55,5 @@ final class RedirectNotes {
             }
         }
         return out;
-    }
-
-    private static boolean sameOrigin(URI a, URI b) {
-        return a.getScheme() != null
-                && a.getScheme().equalsIgnoreCase(b.getScheme())
-                && a.getHost() != null
-                && a.getHost().equalsIgnoreCase(b.getHost())
-                && HttpHosts.port(a) == HttpHosts.port(b);
     }
 }
